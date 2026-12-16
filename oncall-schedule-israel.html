@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>On-call schedule</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#1c2024;--card:#fff;--mut:#667085;--bd:#d8dce2;--ac:#2563eb;--no:#fca5a5;--pr:#86efac;--sp:#fff4d6;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15171a;--fg:#eceef1;--card:#1f2226;--mut:#9aa3af;--bd:#343a42;--ac:#6b9bff;--no:#7f2a2a;--pr:#1f6b3a;--sp:#3b3320;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#15171a;--fg:#eceef1;--card:#1f2226;--mut:#9aa3af;--bd:#343a42;--ac:#6b9bff;--no:#7f2a2a;--pr:#1f6b3a;--sp:#3b3320;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:1.3rem;margin:0 0 4px}h2{font-size:1.05rem;margin:18px 0 6px}
+p,.mut{color:var(--mut);margin:4px 0 10px;font-size:.92rem}
+label{display:block;font-weight:600;margin:10px 0 4px;font-size:.92rem}
+input,select,textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
+textarea{min-height:90px;font:12px monospace}
+button,a.btn{display:inline-block;box-sizing:border-box;padding:11px 16px;border:0;border-radius:8px;background:var(--ac);color:#fff;font:600 1rem system-ui;text-decoration:none;margin:8px 8px 0 0;cursor:pointer}
+button.g{background:var(--card);color:var(--fg);border:1px solid var(--bd)}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:8px}
+.cal div{text-align:center;padding:12px 0;border-radius:8px;background:var(--card);border:1px solid var(--bd);user-select:none;cursor:pointer}
+.cal .h{background:none;border:0;padding:4px 0;font-size:.8rem;color:var(--mut);cursor:default}
+.cal .e{visibility:hidden}.cal .n{background:var(--no)}.cal .p{background:var(--pr)}
+.leg span{display:inline-block;padding:2px 8px;border-radius:6px;margin-right:6px;font-size:.85rem;border:1px solid var(--bd);background:var(--card)}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92rem}
+td,th{border-bottom:1px solid var(--bd);padding:5px 6px;text-align:left}tr.s td{background:var(--sp)}tr.x td{background:var(--no)}
+td select{padding:5px}a.l{color:var(--ac);font-size:.85rem}
+</style></head><body><main id="app"></main>
+<script>
+/*
+ HOW IT WORKS
+ - Colleagues open the page, mark their days, and e-mail a short code to the manager.
+ - The manager opens the same page with #admin at the end of the URL, pastes the codes and builds the schedule.
+ - No server, no accounts: all data stays in the browser and in the e-mails.
+
+ CALENDAR (Israel)
+ - Work week Sunday-Thursday; Friday and Saturday are the weekend; weeks run Sunday-Saturday.
+ - Public holidays are computed from the Hebrew calendar built into the browser (see il()).
+   The evening before each holiday (erev chag) counts as time off too. Both lists are editable in the manager view.
+
+ SCHEDULING RULES (see cost() in gen()):
+ 1. Days marked "unavailable" are never assigned (hard rule).
+ 2. Number of shifts per person = value entered in the form (default 3); scaled proportionally if the total != days in month.
+ 3. At most one Friday OR Saturday per person (penalty 200).
+ 4. No shifts on consecutive days (penalty 300).
+ 5. Prefer at most one shift per week, Sun-Sat (penalty 25 per extra shift).
+ Also: weekend/holiday shifts are spread proportionally; "preferred" days get a small bonus (-4).
+ Change the numbers in cost() to adjust the weights.
+*/
+const $=s=>document.querySelector(s),DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const dim=(y,m)=>new Date(y,m,0).getDate(),pad=n=>String(n).padStart(2,'0');
+const enc=o=>'SLUZBY:'+btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+const dec=s=>JSON.parse(decodeURIComponent(escape(atob(s.slice(7)))));
+/* Israeli public holidays from the Hebrew calendar (Intl). Returns day numbers of the month:
+   hol = days off, eve = evenings before a holiday. Independence Day is moved as in the official rules. */
+function il(y,m){
+ let f;try{f=new Intl.DateTimeFormat('en-u-ca-hebrew',{day:'numeric',month:'long',timeZone:'UTC'})}catch(e){return{hol:[],eve:[]}}
+ const DAY=864e5,fix=[['tishri',1],['tishri',2],['tishri',10],['tishri',15],['tishri',22],['nisan',15],['nisan',21],['sivan',6]],S=new Set(),n=dim(y,m);
+ for(let d=-3;d<=n+4;d++){const t=Date.UTC(y,m-1,d,12),p=f.formatToParts(new Date(t)),dd=parseInt(p.find(x=>x.type=='day').value),mn=p.find(x=>x.type=='month').value.toLowerCase();
+  const k=mn.startsWith('tish')?'tishri':mn.startsWith('nis')?'nisan':mn.startsWith('iy')?'iyar':mn.startsWith('siv')?'sivan':'';
+  if(fix.some(x=>x[0]==k&&x[1]==dd))S.add(t);
+  if(k=='iyar'&&dd==5){const w=new Date(t).getUTCDay();S.add(w==5?t-DAY:w==6?t-2*DAY:w==1?t+DAY:t)}}
+ const hol=[],eve=[];for(let d=1;d<=n;d++){const t=Date.UTC(y,m-1,d,12);if(S.has(t))hol.push(d);else if(S.has(t+DAY))eve.push(d)}
+ return{hol,eve}}
+const ls={get(k){try{return localStorage.getItem(k)||''}catch(e){return ''}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+function monthOpts(){const n=new Date(),o=[];for(let i=1;i<=3;i++){const d=new Date(n.getFullYear(),n.getMonth()+i,1);
+ o.push(`<option value="${d.getFullYear()}-${d.getMonth()+1}">${d.toLocaleDateString('en-GB',{month:'long',year:'numeric'})}</option>`)}return o.join('')}
+
+/* ---------- colleague view ---------- */
+function user(){
+ $('#app').innerHTML=`<h1>On-call shifts – my availability</h1><p>Tap a day to switch: white = available, red = unavailable, green = preferred.</p>
+ <label>Name</label><input id="nm" autocomplete="name" value="${esc(ls.get('nm'))}">
+ <label>Month</label><select id="mo">${monthOpts()}</select>
+ <label>How many shifts I want (usually 3–4)</label><input id="cn" type="number" min="1" max="10" value="3">
+ <div class="cal" id="cal"></div>
+ <p class="leg"><span>available</span><span style="background:var(--no)">unavailable</span><span style="background:var(--pr)">preferred</span></p>
+ <label>Manager’s e-mail</label><input id="em" type="email" value="${esc(ls.get('em'))}">
+ <button id="go">Create e-mail</button>
+ <div id="out" hidden><label>Code (if the e-mail doesn’t open, copy it and send it)</label><textarea id="cd" readonly></textarea>
+ <a class="btn" id="ml">Send by e-mail</a><button class="g" id="cp">Copy code</button></div>
+ <p><a class="l" href="#admin">For the manager</a></p>`;
+ let st={};
+ const draw=()=>{const[y,m]=$('#mo').value.split('-').map(Number),n=dim(y,m),off=new Date(y,m-1,1).getDay();
+  let h=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(x=>`<div class="h">${x}</div>`).join('')+'<div class="e"></div>'.repeat(off);
+  for(let d=1;d<=n;d++)h+=`<div data-d="${d}" class="${st[d]==1?'n':st[d]==2?'p':''}">${d}</div>`;$('#cal').innerHTML=h};
+ $('#mo').onchange=()=>{st={};draw()};
+ $('#cal').onclick=e=>{const d=e.target.dataset.d;if(!d)return;st[d]=((st[d]||0)+1)%3;e.target.className=st[d]==1?'n':st[d]==2?'p':''};
+ $('#go').onclick=()=>{const nm=$('#nm').value.trim();if(!nm){alert('Please enter your name.');return}
+  const[y,m]=$('#mo').value.split('-'),k=v=>Object.keys(st).filter(d=>st[d]==v).map(Number);
+  const code=enc({n:nm,m:y+'-'+m,c:+$('#cn').value||3,x:k(1),p:k(2)});
+  ls.set('nm',nm);ls.set('em',$('#em').value);$('#cd').value=code;$('#out').hidden=false;
+  $('#ml').href='mailto:'+encodeURIComponent($('#em').value.trim())+'?subject='+encodeURIComponent('On-call '+m+'/'+y+' – '+nm)+'&body='+encodeURIComponent(code)};
+ $('#cp').onclick=()=>{$('#cd').select();try{navigator.clipboard.writeText($('#cd').value)}catch(e){document.execCommand('copy')}};
+ draw()}
+
+/* ---------- manager view ---------- */
+let P=[],Y,M,A=[],SP=[];
+function admin(){
+ $('#app').innerHTML=`<h1>Build the schedule</h1><p>Paste the codes from the e-mails (all at once; you can paste the whole message text).</p>
+ <textarea id="in" placeholder="SLUZBY:..."></textarea><button id="rd">Load codes</button>
+ <div id="st"></div><div id="res"></div><p><a class="l" href="#">Form for colleagues</a></p>`;
+ $('#rd').onclick=read}
+function read(){
+ const t=($('#in').value.match(/SLUZBY:[A-Za-z0-9+\/=]+/g)||[]),mp={};
+ t.forEach(s=>{try{const o=dec(s);mp[o.n.toLowerCase()]=o}catch(e){}});
+ P=Object.values(mp);if(!P.length){$('#st').innerHTML='<p>No valid code found.</p>';return}
+ const ms=P.map(p=>p.m),mo=ms.sort((a,b)=>ms.filter(v=>v==b).length-ms.filter(v=>v==a).length)[0];
+ const bad=P.filter(p=>p.m!=mo).map(p=>p.n);P=P.filter(p=>p.m==mo);[Y,M]=mo.split('-').map(Number);
+ $('#st').innerHTML=`<h2>${P.length} people submitted (${M}/${Y})</h2><p>${P.map(p=>esc(p.n)+' ('+p.c+')').join(', ')}</p>${bad.length?'<p>Skipped (different month): '+esc(bad.join(', '))+'</p>':''}
+ ${(()=>{const h=il(Y,M);return `<label>Public holidays (day numbers, comma-separated)</label><input id="hl" value="${h.hol.join(', ')}">
+ <label>Evenings before holidays (day numbers)</label><input id="ev" value="${h.eve.join(', ')}">`})()}
+ <button id="gn">Create schedule</button>`;
+ $('#gn').onclick=gen}
+function gen(){
+ const N=dim(Y,M),num=v=>$(v).value.split(/[ ,;]+/).map(Number).filter(Boolean),hs=num('#hl'),es=num('#ev');
+ SP=[];for(let d=1;d<=N;d++){const w=new Date(Y,M-1,d).getDay();SP[d-1]=w==5||w==6||hs.includes(d)||es.includes(d)}
+ const al=[];for(let d=0;d<N;d++)al[d]=P.map((p,i)=>i).filter(i=>!P[i].x.includes(d+1));
+ const tot=P.reduce((s,p)=>s+p.c,0),S=SP.filter(Boolean).length;
+ const tg=P.map(p=>p.c/tot*N),sg=P.map(p=>p.c/tot*S),pf=P.map(p=>new Set(p.p));
+ const off=new Date(Y,M-1,1).getDay(),cost=a=>{const c=P.map(()=>0),s=c.slice(),fs=c.slice(),wk=P.map(()=>({}));let r=0;
+  for(let d=0;d<N;d++){const i=a[d];if(i<0){r+=500;continue}c[i]++;if(SP[d])s[i]++;if(pf[i].has(d+1))r-=4;if(d<N-1&&a[d+1]==i)r+=300;const w=(d+off)/7|0;wk[i][w]=(wk[i][w]||0)+1;if(wk[i][w]>1)r+=25;const wd=new Date(Y,M-1,d+1).getDay();if(wd==5||wd==6){fs[i]++;if(fs[i]>1)r+=200}}
+  P.forEach((p,i)=>{r+=10*(c[i]-tg[i])**2+6*(s[i]-sg[i])**2});return r};
+ const a=Array(N).fill(-1),cnt=P.map(()=>0);
+ [...Array(N).keys()].sort((x,y)=>al[x].length-al[y].length).forEach(d=>{let b=-1,bs=1e9;
+  al[d].forEach(i=>{let v=cnt[i]/P[i].c+Math.random()*.1-(pf[i].has(d+1)?.3:0)+((a[d-1]==i||a[d+1]==i)?5:0);if(v<bs){bs=v;b=i}});a[d]=b;if(b>=0)cnt[b]++});
+ let cur=cost(a);
+ for(let it=0;it<60000;it++){const d=Math.random()*N|0,o=a.slice();
+  if(Math.random()<.5){if(!al[d].length)continue;a[d]=al[d][Math.random()*al[d].length|0]}
+  else{const e=Math.random()*N|0;if(!al[d].includes(a[e])||!al[e].includes(a[d]))continue;[a[d],a[e]]=[a[e],a[d]]}
+  const c=cost(a);if(c<=cur)cur=c;else{for(let k=0;k<N;k++)a[k]=o[k]}}
+ A=a;show()}
+function chk(){const w=[];P.forEach((p,i)=>{const ds=A.map((x,d)=>x==i?d:-1).filter(d=>d>=0);if(ds.some((d,k)=>k&&d-ds[k-1]==1))w.push(p.n+': shifts on consecutive days');if(ds.filter(d=>[5,6].includes(new Date(Y,M-1,d+1).getDay())).length>1)w.push(p.n+': more than one Friday/Saturday')});const u=A.filter(x=>x<0).length;if(u)w.push('Unassigned days: '+u);const t=P.reduce((s,p)=>s+p.c,0);if(t!=A.length)w.push('Requested '+t+' shifts, the month has '+A.length+' days (counts were scaled proportionally)');return w.length?'<p>⚠ '+w.map(x=>esc(x)).join('<br>⚠ ')+'</p>':'<p>All rules satisfied.</p>'}
+function show(){
+ const N=A.length,cs=P.map(()=>0),ss=cs.slice();A.forEach((i,d)=>{if(i>=0){cs[i]++;if(SP[d])ss[i]++}});
+ const opt=d=>'<option value="-1">— nobody —</option>'+P.map((p,i)=>`<option value="${i}"${A[d]==i?' selected':''}>${esc(p.n)}${p.x.includes(d+1)?' (unavailable)':''}</option>`).join('');
+ $('#res').innerHTML=`<h2>Proposed schedule</h2><p>Weekends and holidays are highlighted in yellow. Assignments can be changed manually.</p><div class="wrap"><table>
+ ${A.map((i,d)=>`<tr class="${i<0?'x':SP[d]?'s':''}"><td>${d+1}.</td><td>${DN[new Date(Y,M-1,d+1).getDay()]}</td><td><select data-d="${d}">${opt(d)}</select></td></tr>`).join('')}</table></div>
+ ${chk()}<h2>Summary</h2><div class="wrap"><table><tr><th>Name</th><th>Shifts</th><th>Weekend/holiday</th><th>Wanted</th></tr>
+ ${P.map((p,i)=>`<tr><td>${esc(p.n)}</td><td>${cs[i]}</td><td>${ss[i]}</td><td>${p.c}</td></tr>`).join('')}</table></div>
+ <h2>Copy to Excel</h2><textarea id="tsv" readonly>${esc(['Date\tDay\tOn call\tWeekend/holiday'].concat(A.map((i,d)=>`${Y}-${pad(M)}-${pad(d+1)}\t${DN[new Date(Y,M-1,d+1).getDay()]}\t${i<0?'':P[i].n}\t${SP[d]?'yes':''}`)).join('\n'))}</textarea>
+ <button id="cpt">Copy table</button><button class="g" id="rg">Regenerate</button>`;
+ document.querySelectorAll('td select').forEach(s=>s.onchange=()=>{A[+s.dataset.d]=+s.value;show()});
+ $('#cpt').onclick=()=>{$('#tsv').select();try{navigator.clipboard.writeText($('#tsv').value)}catch(e){document.execCommand('copy')}};
+ $('#rg').onclick=gen}
+function route(){location.hash=='#admin'?admin():user()}
+addEventListener('hashchange',route);route();
+</script></body></html>
